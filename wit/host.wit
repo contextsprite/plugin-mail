@@ -48,6 +48,10 @@ interface items {
     }
     /// Write items of one type the manifest lets this connector write.
     put: async func(kind: string, items: list<item>) -> result<_, string>;
+    /// Drop this source's items of one type whose ids are not in the list:
+    /// for a source that sees everything each time, such as a calendar, so
+    /// what was deleted there goes away here.
+    keep: async func(kind: string, ids: list<string>) -> result<_, string>;
 }
 
 /// The connector's own secrets, such as an app password, and its settings.
