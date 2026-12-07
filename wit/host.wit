@@ -1,0 +1,87 @@
+/// What the box offers a connector, and what a connector offers the box.
+/// A connector is a WebAssembly component. It reaches nothing but these
+/// calls: no files, no sockets of its own, no database.
+package sprite:host@0.1.0;
+
+/// A connection to one of the hosts the connector's manifest names. The box
+/// opens it and does the TLS, so it can refuse other hosts and count bytes.
+interface connection {
+    /// Connect to `host:port` over TLS. `outgoing` is what the connector
+    /// sends; the result is what the other side sends back. Dropping both
+    /// streams closes the connection.
+    open: async func(host: string, port: u16, outgoing: stream<u8>) -> result<stream<u8>, string>;
+}
+
+/// Web requests to the hosts the connector's manifest names. The box makes
+/// the request, so it can refuse other hosts and count bytes.
+interface http {
+    record request {
+        /// GET, POST and so on.
+        method: string,
+        /// An https address on one of the manifest's hosts.
+        url: string,
+        headers: list<tuple<string, string>>,
+        body: option<list<u8>>,
+    }
+    record response {
+        status: u16,
+        headers: list<tuple<string, string>>,
+        body: list<u8>,
+    }
+    /// Make one request. Redirects are not followed: a 3xx comes back as it is.
+    fetch: async func(req: request) -> result<response, string>;
+}
+
+/// The typed items a connector writes into the store.
+interface items {
+    record item {
+        /// Stable within the connector: writing it again replaces the item.
+        id: string,
+        /// When it happened, in seconds since 1970; 0 when unknown.
+        at: u64,
+        /// One line to show in a list.
+        title: string,
+        /// What a search should find it by.
+        text: string,
+        /// The item's fields as a JSON object.
+        json: string,
+    }
+    /// Write items of one type the manifest lets this connector write.
+    put: async func(kind: string, items: list<item>) -> result<_, string>;
+}
+
+/// The connector's own secrets, such as an app password, and its settings.
+interface secrets {
+    get: func(name: string) -> option<string>;
+}
+
+/// A small key-value store of the connector's own, kept across restarts.
+interface state {
+    get: func(key: string) -> option<string>;
+    set: func(key: string, value: string);
+}
+
+/// The connector's log, shown in the app.
+interface log {
+    enum level { debug, info, warn }
+    write: func(level: level, text: string);
+}
+
+world connector {
+    import connection;
+    import http;
+    import items;
+    import secrets;
+    import state;
+    import log;
+
+    /// Run until there is nothing more to do, or for as long as a
+    /// connection is worth holding open. The box starts it again on its
+    /// schedule, or after a pause when it returns an error.
+    export run: async func() -> result<_, string>;
+
+    /// Carry out one of the actions the connector's manifest offers, such
+    /// as sending a message. `input` and the result are JSON objects. The
+    /// box calls this only after whatever approval the action needs.
+    export act: async func(name: string, input: string) -> result<string, string>;
+}

@@ -1,0 +1,38 @@
+{
+  "id": "mail",
+  "name": "Mail",
+  "version": "0.1.0",
+  "about": "Brings in mail over IMAP and sends over SMTP, with an app password.",
+  "writes": ["email"],
+  "hosts": ["{imap_host}:{imap_port}", "{smtp_host}:{smtp_port}"],
+  "memory_mb": 48,
+  "settings": [
+    { "name": "user", "label": "Email address" },
+    { "name": "password", "label": "App password", "secret": true },
+    { "name": "imap_host", "label": "Incoming server (IMAP)" },
+    { "name": "imap_port", "label": "IMAP port", "default": "993" },
+    { "name": "smtp_host", "label": "Outgoing server (SMTP)" },
+    { "name": "smtp_port", "label": "SMTP port", "default": "465" },
+    { "name": "name", "label": "Your name on mail you send", "default": "" },
+    { "name": "folder", "label": "Folder", "default": "INBOX" },
+    { "name": "first_sync", "label": "Messages to bring in at first", "default": "200" }
+  ],
+  "actions": [
+    {
+      "name": "send",
+      "about": "Send an email from this account.",
+      "approval": "always",
+      "input": {
+        "type": "object",
+        "properties": {
+          "to": { "type": "array", "items": { "type": "string" }, "description": "Recipient addresses" },
+          "cc": { "type": "array", "items": { "type": "string" } },
+          "subject": { "type": "string" },
+          "body": { "type": "string", "description": "Plain text" },
+          "in_reply_to": { "type": "string", "description": "Message-ID of the mail this answers, to keep the thread" }
+        },
+        "required": ["to", "subject", "body"]
+      }
+    }
+  ]
+}
