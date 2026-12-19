@@ -4,6 +4,14 @@ Brings a mail account's messages into a ContextSprite box over IMAP and
 sends mail over SMTP, signed in with an app password. Sending always waits
 for the person's approval on their phone.
 
+A box brings in only the newest mail at first, and what arrives after.
+For anything else, `search` asks the mail server itself: words in a
+message, who it is from, days to look between. It looks in all mail where
+the server has such a folder, so archived mail is found too. The newest
+matches are kept on the box as `found_email` items, the latest few hundred
+over all searches, and the same search within a day is answered from
+memory without asking the server again.
+
 A plugin is a WebAssembly component plus a manifest. The box runs it in a
 sandbox: it reaches only the servers its manifest names, through the box,
 and writes only the item types its manifest lists. The interface it is

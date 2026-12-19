@@ -1,21 +1,60 @@
 {
   "id": "mail",
   "name": "Mail",
-  "version": "0.1.0",
-  "about": "Brings in mail over IMAP and sends over SMTP, with an app password.",
-  "writes": ["email"],
-  "hosts": ["{imap_host}:{imap_port}", "{smtp_host}:{smtp_port}"],
+  "version": "0.2.0",
+  "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It can also look on the mail server for older or archived mail and keep what it finds.",
+  "writes": [
+    "email",
+    "found_email"
+  ],
+  "hosts": [
+    "{imap_host}:{imap_port}",
+    "{smtp_host}:{smtp_port}"
+  ],
   "memory_mb": 48,
   "settings": [
-    { "name": "user", "label": "Email address" },
-    { "name": "password", "label": "App password", "secret": true },
-    { "name": "imap_host", "label": "Incoming server (IMAP)" },
-    { "name": "imap_port", "label": "IMAP port", "default": "993" },
-    { "name": "smtp_host", "label": "Outgoing server (SMTP)" },
-    { "name": "smtp_port", "label": "SMTP port", "default": "465" },
-    { "name": "name", "label": "Your name on mail you send", "default": "" },
-    { "name": "folder", "label": "Folder", "default": "INBOX" },
-    { "name": "first_sync", "label": "Messages to bring in at first", "default": "200" }
+    {
+      "name": "user",
+      "label": "Email address"
+    },
+    {
+      "name": "password",
+      "label": "App password",
+      "secret": true
+    },
+    {
+      "name": "imap_host",
+      "label": "Incoming server (IMAP)"
+    },
+    {
+      "name": "imap_port",
+      "label": "IMAP port",
+      "default": "993"
+    },
+    {
+      "name": "smtp_host",
+      "label": "Outgoing server (SMTP)"
+    },
+    {
+      "name": "smtp_port",
+      "label": "SMTP port",
+      "default": "465"
+    },
+    {
+      "name": "name",
+      "label": "Your name on mail you send",
+      "default": ""
+    },
+    {
+      "name": "folder",
+      "label": "Folder",
+      "default": "INBOX"
+    },
+    {
+      "name": "first_sync",
+      "label": "Messages to bring in at first",
+      "default": "200"
+    }
   ],
   "actions": [
     {
@@ -25,13 +64,82 @@
       "input": {
         "type": "object",
         "properties": {
-          "to": { "type": "array", "items": { "type": "string" }, "description": "Recipient addresses" },
-          "cc": { "type": "array", "items": { "type": "string" } },
-          "subject": { "type": "string" },
-          "body": { "type": "string", "description": "Plain text" },
-          "in_reply_to": { "type": "string", "description": "Message-ID of the mail this answers, to keep the thread" }
+          "to": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Recipient addresses"
+          },
+          "cc": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "subject": {
+            "type": "string"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text"
+          },
+          "in_reply_to": {
+            "type": "string",
+            "description": "Message-ID of the mail this answers, to keep the thread"
+          }
         },
-        "required": ["to", "subject", "body"]
+        "required": [
+          "to",
+          "subject",
+          "body"
+        ]
+      }
+    },
+    {
+      "name": "search",
+      "about": "Look on the mail server itself for messages, also ones the box never brought in: older than its first look, or archived. Use it when what the person asks about is not among the mail on the box. Give words that are in the message, who it is from or to, words of its subject, and days to look between; all that are given must hold. The newest matches come back, and each is kept on the box as a `found_email` with its whole text. The same search within a day is answered from memory.",
+      "approval": "never",
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string",
+            "description": "Words in the message, anywhere in it. A few plain words; the server looks for them as written."
+          },
+          "from": {
+            "type": "string",
+            "description": "A name or address it came from, or part of one."
+          },
+          "to": {
+            "type": "string",
+            "description": "A name or address it went to, or part of one."
+          },
+          "subject": {
+            "type": "string",
+            "description": "Words in its subject."
+          },
+          "since": {
+            "type": "string",
+            "description": "The first day to look at, as 2026-03-01."
+          },
+          "before": {
+            "type": "string",
+            "description": "The day to stop before, as 2026-04-01."
+          },
+          "limit": {
+            "type": "integer",
+            "description": "How many to bring in: 20 unless given, at most 50."
+          },
+          "inbox_only": {
+            "type": "boolean",
+            "description": "Look only in the folder this account watches, not in all mail."
+          },
+          "again": {
+            "type": "boolean",
+            "description": "Ask the server even if this search was answered within the last day."
+          }
+        }
       }
     }
   ]

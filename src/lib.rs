@@ -117,6 +117,176 @@ struct Send {
     in_reply_to: Option<String>,
 }
 
+/// What to look for on the mail server.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Search {
+    text: String,
+    from: String,
+    to: String,
+    subject: String,
+    since: String,
+    before: String,
+    limit: Option<u64>,
+    inbox_only: bool,
+    again: bool,
+}
+
+/// How many messages one search brings in unless asked otherwise, and at most.
+const FOUND: u64 = 20;
+const FOUND_MOST: u64 = 50;
+/// How long a search's answer is given again without asking the server.
+const REMEMBER_SECS: u64 = 24 * 3600;
+/// How many searches are remembered, and how many found messages are kept.
+const SEARCHES: usize = 40;
+const FOUND_KEPT: usize = 400;
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// A day written 2026-03-01 as IMAP writes it: 1-Mar-2026.
+fn imap_day(day: &str) -> Result<String, String> {
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let parts: Vec<u32> = day.trim().split('-').filter_map(|p| p.parse().ok()).collect();
+    match parts[..] {
+        [year, month @ 1..=12, date @ 1..=31] if year > 1970 => Ok(format!("{date}-{}-{year}", MONTHS[month as usize - 1])),
+        _ => Err(format!("{day} is not a day: write it as 2026-03-01")),
+    }
+}
+
+/// The search as the server takes it.
+fn search_keys(search: &Search) -> Result<String, String> {
+    let mut keys = Vec::new();
+    for (key, value) in [("TEXT", &search.text), ("FROM", &search.from), ("TO", &search.to), ("SUBJECT", &search.subject)] {
+        let value = value.trim();
+        if value.contains(['\r', '\n']) {
+            return Err("what to look for is one line".into());
+        }
+        if !value.is_empty() {
+            keys.push(format!("{key} {}", imap::quoted(value)));
+        }
+    }
+    if !search.since.trim().is_empty() {
+        keys.push(format!("SINCE {}", imap_day(&search.since)?));
+    }
+    if !search.before.trim().is_empty() {
+        keys.push(format!("BEFORE {}", imap_day(&search.before)?));
+    }
+    if keys.is_empty() {
+        return Err("say what to look for: text, from, to, subject, since or before".into());
+    }
+    let keys = keys.join(" ");
+    Ok(if keys.is_ascii() { keys } else { format!("CHARSET UTF-8 {keys}") })
+}
+
+/// A short name for a search, to remember its answer by.
+fn search_name(what: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in what.bytes() {
+        hash = (hash ^ byte as u64).wrapping_mul(0x100000001b3);
+    }
+    format!("search:{hash:016x}")
+}
+
+/// Ask the mail server for messages, also ones that were never brought in:
+/// older than the box's first look, or archived. What it finds is kept on
+/// the box as `found_email`, and the answer is remembered for a day.
+async fn search(input: String) -> Result<String, String> {
+    let search: Search = serde_json::from_str(&input).map_err(|e| format!("that is not something to look for: {e}"))?;
+    let keys = search_keys(&search)?;
+    let limit = search.limit.unwrap_or(FOUND).clamp(1, FOUND_MOST) as usize;
+    let name = search_name(&format!("{keys}|{limit}|{}", search.inbox_only));
+    if !search.again {
+        let kept = state::get(&name).and_then(|k| serde_json::from_str::<serde_json::Value>(&k).ok());
+        if let Some(mut kept) = kept.filter(|k| k["asked_at"].as_u64().is_some_and(|at| at + REMEMBER_SECS > now())) {
+            kept["remembered"] = json!(true);
+            return Ok(kept.to_string());
+        }
+    }
+
+    let (host, user, password) = (need("imap_host")?, need("user")?, need("password")?);
+    let port = number("imap_port", 993) as u16;
+    let (tx, rx) = wit_stream::new();
+    let incoming = connection::open(host, port, rx).await?;
+    let mut session = imap::Session::new(incoming, tx);
+    session.greeting().await?;
+    session.login(&user, &password).await?;
+    // All mail where the server has such a folder, so that archived mail
+    // is found too; otherwise the folder this account watches.
+    let watched = secrets::get("folder").filter(|f| !f.is_empty()).unwrap_or("INBOX".into());
+    let folder = match search.inbox_only {
+        true => watched,
+        false => session.all_folder().await.ok().flatten().unwrap_or(watched),
+    };
+    let validity = session.select(&folder).await?;
+    let uids = session.search(&keys).await?;
+    // The newest of them.
+    let newest: Vec<u64> = uids.iter().rev().take(limit).rev().copied().collect();
+    let mut found = Vec::new();
+    let mut ids = Vec::new();
+    for chunk in newest.chunks(10) {
+        let mails = session.fetch(chunk, TAKE).await?;
+        let mut batch = Vec::new();
+        for mail in &mails {
+            let mut kept = item(&validity, &folder, &user, mail);
+            // Apart from what the account brings in by itself: the same
+            // message may be in both, under a number of its own in each folder.
+            kept.id = format!("found-{}", kept.id);
+            let fields: serde_json::Value = serde_json::from_str(&kept.json).unwrap_or_default();
+            let text = fields["text"].as_str().unwrap_or("");
+            let (start, _) = clip(text, 300);
+            found.push(json!({
+                "subject": fields["subject"], "from": fields["from"], "date": fields["date"],
+                "message_id": fields["message_id"], "attachments": fields["attachments"],
+                "start": start.split_whitespace().collect::<Vec<_>>().join(" "),
+            }));
+            ids.push(kept.id.clone());
+            batch.push(kept);
+        }
+        items::put("found_email".into(), batch).await?;
+    }
+    session.logout().await;
+    found.reverse();
+
+    // The found messages kept: the latest few hundred, over all searches.
+    let mut all: Vec<String> = state::get("found_ids").and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
+    all.retain(|id| !ids.contains(id));
+    all.extend(ids);
+    if all.len() > FOUND_KEPT {
+        all.drain(..all.len() - FOUND_KEPT);
+    }
+    state::set("found_ids", &json!(all).to_string());
+    items::keep("found_email".into(), all).await?;
+
+    let answer = json!({
+        "folder": folder,
+        "matches": uids.len(),
+        "shown": found.len(),
+        "messages": found,
+        "asked_at": now(),
+        "note": if uids.len() > found.len() {
+            "These are the newest. Narrow it with from, subject, since or before to see others. Each is kept on the box as a `found_email`, with its whole text: ask `query` or `search` for it there."
+        } else {
+            "Each is kept on the box as a `found_email`, with its whole text: ask `query` or `search` for it there."
+        },
+    });
+    // Remembered for a day; the oldest of the remembered searches makes room.
+    let mut names: Vec<String> = state::get("searches").and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
+    names.retain(|n| *n != name);
+    names.push(name.clone());
+    while names.len() > SEARCHES {
+        state::set(&names.remove(0), "");
+    }
+    state::set("searches", &json!(names).to_string());
+    state::set(&name, &answer.to_string());
+    log::write(Level::Info, &format!("a search found {} in {folder}, {} brought in", uids.len(), found.len()));
+    Ok(answer.to_string())
+}
+
 fn address_ok(address: &str) -> bool {
     let plain = address.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'<' | b'>' | b',' | b';' | b'"'));
     plain && address.split_once('@').is_some_and(|(name, host)| !name.is_empty() && host.contains('.'))
@@ -182,47 +352,53 @@ impl Guest for Connector {
     }
 
     async fn act(name: String, input: String) -> Result<String, String> {
-        if name != "send" {
-            return Err(format!("mail has no action called {name}"));
+        match name.as_str() {
+            "send" => send(input).await,
+            "search" => search(input).await,
+            _ => Err(format!("mail has no action called {name}")),
         }
-        let send: Send = serde_json::from_str(&input).map_err(|e| format!("that is not a message to send: {e}"))?;
-        let (host, user, password) = (need("smtp_host")?, need("user")?, need("password")?);
-        let port = number("smtp_port", 465) as u16;
-        let from = secrets::get("from").filter(|f| !f.is_empty()).unwrap_or(user.clone());
-        let name = secrets::get("name").unwrap_or_default();
-
-        let everyone: Vec<String> = send.to.iter().chain(&send.cc).map(|a| a.trim().to_string()).collect();
-        if send.to.is_empty() {
-            return Err("a message needs someone to go to".into());
-        }
-        if let Some(bad) = everyone.iter().find(|a| !address_ok(a)) {
-            return Err(format!("{bad} is not an email address"));
-        }
-
-        let domain = from.split_once('@').map(|(_, d)| d).unwrap_or("localhost");
-        let id = format!(
-            "{:016x}{:016x}@{domain}",
-            wasip3::random::random::get_random_u64(),
-            wasip3::random::random::get_random_u64()
-        );
-        let mut message = mail_builder::MessageBuilder::new()
-            .from((name.as_str(), from.as_str()))
-            .to(send.to.iter().map(|a| a.trim()).collect::<Vec<_>>())
-            .subject(send.subject.as_str())
-            .message_id(id.as_str())
-            .text_body(send.body.as_str());
-        if !send.cc.is_empty() {
-            message = message.cc(send.cc.iter().map(|a| a.trim()).collect::<Vec<_>>());
-        }
-        if let Some(parent) = send.in_reply_to.as_deref().map(|p| p.trim_matches(['<', '>', ' '])).filter(|p| !p.is_empty()) {
-            message = message.in_reply_to(parent).references(parent);
-        }
-        let bytes = message.write_to_vec().map_err(|e| format!("the message could not be put together: {e}"))?;
-
-        let (tx, rx) = wit_stream::new();
-        let incoming = connection::open(host, port, rx).await?;
-        smtp::Session::new(incoming, tx).deliver(&user, &password, &from, &everyone, &bytes).await?;
-        log::write(Level::Info, &format!("sent to {}", everyone.join(", ")));
-        Ok(json!({ "message_id": id, "to": everyone }).to_string())
     }
+}
+
+/// Send a message over SMTP.
+async fn send(input: String) -> Result<String, String> {
+    let send: Send = serde_json::from_str(&input).map_err(|e| format!("that is not a message to send: {e}"))?;
+    let (host, user, password) = (need("smtp_host")?, need("user")?, need("password")?);
+    let port = number("smtp_port", 465) as u16;
+    let from = secrets::get("from").filter(|f| !f.is_empty()).unwrap_or(user.clone());
+    let name = secrets::get("name").unwrap_or_default();
+
+    let everyone: Vec<String> = send.to.iter().chain(&send.cc).map(|a| a.trim().to_string()).collect();
+    if send.to.is_empty() {
+        return Err("a message needs someone to go to".into());
+    }
+    if let Some(bad) = everyone.iter().find(|a| !address_ok(a)) {
+        return Err(format!("{bad} is not an email address"));
+    }
+
+    let domain = from.split_once('@').map(|(_, d)| d).unwrap_or("localhost");
+    let id = format!(
+        "{:016x}{:016x}@{domain}",
+        wasip3::random::random::get_random_u64(),
+        wasip3::random::random::get_random_u64()
+    );
+    let mut message = mail_builder::MessageBuilder::new()
+        .from((name.as_str(), from.as_str()))
+        .to(send.to.iter().map(|a| a.trim()).collect::<Vec<_>>())
+        .subject(send.subject.as_str())
+        .message_id(id.as_str())
+        .text_body(send.body.as_str());
+    if !send.cc.is_empty() {
+        message = message.cc(send.cc.iter().map(|a| a.trim()).collect::<Vec<_>>());
+    }
+    if let Some(parent) = send.in_reply_to.as_deref().map(|p| p.trim_matches(['<', '>', ' '])).filter(|p| !p.is_empty()) {
+        message = message.in_reply_to(parent).references(parent);
+    }
+    let bytes = message.write_to_vec().map_err(|e| format!("the message could not be put together: {e}"))?;
+
+    let (tx, rx) = wit_stream::new();
+    let incoming = connection::open(host, port, rx).await?;
+    smtp::Session::new(incoming, tx).deliver(&user, &password, &from, &everyone, &bytes).await?;
+    log::write(Level::Info, &format!("sent to {}", everyone.join(", ")));
+    Ok(json!({ "message_id": id, "to": everyone }).to_string())
 }

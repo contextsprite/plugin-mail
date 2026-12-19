@@ -1,4 +1,4 @@
-//! Just enough IMAP4rev1: LOGIN, SELECT, UID SEARCH, UID FETCH, IDLE.
+//! Just enough IMAP4rev1: LOGIN, LIST, SELECT, UID SEARCH, UID FETCH, IDLE.
 
 use futures::future::{Either, select};
 use wit_bindgen::{StreamReader, StreamWriter};
@@ -27,7 +27,7 @@ struct Reply {
 }
 
 /// A quoted IMAP string.
-fn quoted(text: &str) -> String {
+pub fn quoted(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
@@ -112,6 +112,48 @@ impl Session {
             }
         }
         Ok("0".into())
+    }
+
+    /// The folder that holds all mail, archived or not, where the server
+    /// names one (Gmail's "All Mail", whatever it is called in the
+    /// person's language).
+    pub async fn all_folder(&mut self) -> Result<Option<String>, String> {
+        let replies = self.command("LIST \"\" \"*\"").await?;
+        for reply in &replies {
+            let Some(rest) = reply.line.strip_prefix("* LIST (") else {
+                continue;
+            };
+            let Some((flags, after)) = rest.split_once(')') else {
+                continue;
+            };
+            if !flags.split(' ').any(|f| f.eq_ignore_ascii_case("\\All")) {
+                continue;
+            }
+            // What follows is the separator, then the name.
+            let name = after.trim().split_once(' ').map(|(_, name)| name.trim()).unwrap_or("");
+            let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+                Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+                None => name.to_string(),
+            };
+            if !name.is_empty() {
+                return Ok(Some(name));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The UIDs of the messages in the open folder that the server finds
+    /// for these search keys, oldest first.
+    pub async fn search(&mut self, keys: &str) -> Result<Vec<u64>, String> {
+        let replies = self.command(&format!("UID SEARCH {keys}")).await?;
+        let mut uids: Vec<u64> = replies
+            .iter()
+            .filter_map(|r| r.line.strip_prefix("* SEARCH"))
+            .flat_map(|rest| rest.split_whitespace().filter_map(|n| n.parse().ok()))
+            .collect();
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(uids)
     }
 
     /// The UIDs above `seen`, oldest first.
