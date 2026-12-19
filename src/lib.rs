@@ -62,6 +62,92 @@ fn clip(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+/// How much of a message's text is read for the list of the year's mail,
+/// how much of it is kept as its first lines, how many messages one round
+/// lists, and how long the wait is while more are left to list.
+const HEAD_TEXT: usize = 4096;
+const HEAD_START: usize = 240;
+const LIST_A_ROUND: usize = 300;
+const LIST_WAIT_SECS: u64 = 20;
+
+/// A day as IMAP writes it, some days back from now.
+fn day_back(days: u64) -> String {
+    // Days since 1970 to a date, by the usual civil-calendar arithmetic.
+    let z = (now() / 86_400) as i64 - days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    imap_day(&format!("{year}-{month}-{day}")).unwrap_or_default()
+}
+
+/// One line of the list of the year's mail: who, what, when and how it
+/// starts. The whole message stays on the server; `search` brings it in.
+fn listed(validity: &str, folder: &str, account: &str, mail: &imap::Fetched) -> Option<items::Item> {
+    let message = MessageParser::default().parse(&mail.raw)?;
+    let subject = message.subject().unwrap_or("").to_string();
+    let body = message.body_text(0).unwrap_or_default();
+    let start = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (start, _) = clip(&start, HEAD_START);
+    let at = message.date().map(|d| d.to_timestamp()).filter(|t| *t > 0).unwrap_or(0) as u64;
+    let json = json!({
+        "subject": subject,
+        "from": people(message.from()),
+        "to": people(message.to()),
+        "date": message.date().map(|d| d.to_rfc3339()),
+        "message_id": message.message_id(),
+        "folder": folder,
+        "account": account,
+        "size": mail.size,
+        "start": start,
+    });
+    Some(items::Item {
+        id: format!("listed-{validity}-{}", mail.uid),
+        at,
+        title: subject,
+        text: format!("{}\n{}\n{start}", names(message.from()), names(message.to())),
+        json: json.to_string(),
+    })
+}
+
+/// List some more of the past days' mail, oldest first: all mail where the
+/// server has such a folder, otherwise the folder this account watches.
+/// Returns how many it listed and whether more are left for the next round.
+async fn list_more(session: &mut imap::Session, watched: &str, account: &str, days: u64) -> Result<(usize, bool), String> {
+    let folder = match state::get("list_folder").filter(|f| !f.is_empty()) {
+        Some(folder) => folder,
+        None => {
+            let folder = session.all_folder().await.ok().flatten().unwrap_or(watched.to_string());
+            state::set("list_folder", &folder);
+            folder
+        }
+    };
+    let validity = session.select(&folder).await?;
+    if state::get("list_validity").as_deref() != Some(validity.as_str()) {
+        state::set("list_validity", &validity);
+        state::set("list_seen", "0");
+    }
+    let seen: u64 = state::get("list_seen").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let mut uids = session.search(&format!("UID {}:* SINCE {}", seen + 1, day_back(days))).await?;
+    uids.retain(|uid| *uid > seen);
+    let more = uids.len() > LIST_A_ROUND;
+    uids.truncate(LIST_A_ROUND);
+    let mut count = 0;
+    for chunk in uids.chunks(25) {
+        let heads = session.heads(chunk, HEAD_TEXT).await?;
+        let batch: Vec<items::Item> = heads.iter().filter_map(|m| listed(&validity, &folder, account, m)).collect();
+        count += batch.len();
+        if !batch.is_empty() {
+            items::put("mail_index".into(), batch).await?;
+        }
+        state::set("list_seen", &chunk[chunk.len() - 1].to_string());
+    }
+    Ok((count, more))
+}
+
 fn item(validity: &str, folder: &str, account: &str, mail: &imap::Fetched) -> items::Item {
     let parsed = MessageParser::default().parse(&mail.raw);
     let id = format!("{validity}-{}", mail.uid);
@@ -122,6 +208,8 @@ struct Send {
 #[serde(default)]
 struct Search {
     text: String,
+    /// One message, by the Message-ID the list of mail gives for it.
+    message_id: String,
     from: String,
     to: String,
     subject: String,
@@ -172,6 +260,13 @@ fn search_keys(search: &Search) -> Result<String, String> {
             keys.push(format!("{key} {}", imap::quoted(value)));
         }
     }
+    let id = search.message_id.trim().trim_matches(['<', '>']);
+    if !id.is_empty() {
+        if !id.is_ascii() || id.contains(['\r', '\n', '"']) {
+            return Err("that is not a message id".into());
+        }
+        keys.push(format!("HEADER MESSAGE-ID {}", imap::quoted(&format!("<{id}>"))));
+    }
     if !search.since.trim().is_empty() {
         keys.push(format!("SINCE {}", imap_day(&search.since)?));
     }
@@ -179,7 +274,7 @@ fn search_keys(search: &Search) -> Result<String, String> {
         keys.push(format!("BEFORE {}", imap_day(&search.before)?));
     }
     if keys.is_empty() {
-        return Err("say what to look for: text, from, to, subject, since or before".into());
+        return Err("say what to look for: text, from, to, subject, message_id, since or before".into());
     }
     let keys = keys.join(" ");
     Ok(if keys.is_ascii() { keys } else { format!("CHARSET UTF-8 {keys}") })
@@ -313,6 +408,8 @@ impl Guest for Connector {
         // 0 means: keep going until the connection drops.
         let rounds = number("rounds", 0);
         let first_sync = number("first_sync", 200) as usize;
+        // How many days back the list of mail goes; 0 keeps no list.
+        let list_days = number("list_days", 365);
 
         let (tx, rx) = wit_stream::new();
         let incoming = connection::open(host, port, rx).await?;
@@ -351,11 +448,29 @@ impl Guest for Connector {
             if count > 0 {
                 log::write(Level::Info, &format!("{count} new in {folder}"));
             }
+            // The list of the year's mail grows a stretch each round, then
+            // the watched folder is opened again for the wait.
+            let mut more = false;
+            if list_days > 0 {
+                match list_more(&mut session, &folder, &user, list_days).await {
+                    Ok((listed, left)) => {
+                        more = left;
+                        if listed > 0 {
+                            log::write(
+                                Level::Info,
+                                &format!("{listed} more in the list of mail{}", if left { ", more to come" } else { "" }),
+                            );
+                        }
+                    }
+                    Err(e) => log::write(Level::Warn, &format!("the list of mail could not be added to: {e}")),
+                }
+                session.select(&folder).await?;
+            }
             round += 1;
             if rounds != 0 && round >= rounds {
                 break;
             }
-            session.idle(idle_secs).await?;
+            session.idle(if more { LIST_WAIT_SECS.min(idle_secs) } else { idle_secs }).await?;
         }
         session.logout().await;
         Ok(())

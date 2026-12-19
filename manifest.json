@@ -1,11 +1,12 @@
 {
   "id": "mail",
   "name": "Mail",
-  "version": "0.2.1",
-  "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It can also look on the mail server for older or archived mail and keep what it finds.",
+  "version": "0.3.0",
+  "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It keeps a list of the past year's mail (who, what, when, the first lines) and can look on the mail server for the whole of any message.",
   "writes": [
     "email",
-    "found_email"
+    "found_email",
+    "mail_index"
   ],
   "hosts": [
     "{imap_host}:{imap_port}",
@@ -54,6 +55,12 @@
       "name": "first_sync",
       "label": "Messages to bring in at first",
       "default": "200"
+    },
+    {
+      "name": "list_days",
+      "label": "Days of mail to keep a list of",
+      "default": "365",
+      "help": "For each message of that many days back: who it is from, its subject, its day and its first lines. The whole message stays with your mail provider until it is asked for. 0 keeps no list."
     }
   ],
   "actions": [
@@ -98,7 +105,7 @@
     },
     {
       "name": "search",
-      "about": "Look on the mail server itself for messages, also ones the box never brought in: older than its first look, or archived. Use it when what the person asks about is not among the mail on the box. Give words that are in the message, who it is from or to, words of its subject, and days to look between; all that are given must hold. The newest matches come back, a page at a time (the answer says how many older ones are left and what `skip` to ask the next page with), and each is kept on the box as a `found_email` with its whole text. The same search within a day is answered from memory.",
+      "about": "Look on the mail server itself for messages, also ones the box never brought in: older than its first look, or archived. Use it when what the person asks about is not among the mail on the box, and to read the whole of a message that `mail_index` only lists, by its `message_id`. Give words that are in the message, who it is from or to, words of its subject, and days to look between; all that are given must hold. The newest matches come back, a page at a time (the answer says how many older ones are left and what `skip` to ask the next page with), and each is kept on the box as a `found_email` with its whole text. The same search within a day is answered from memory.",
       "approval": "never",
       "input": {
         "type": "object",
@@ -106,6 +113,10 @@
           "text": {
             "type": "string",
             "description": "Words in the message, anywhere in it. A few plain words; the server looks for them as written."
+          },
+          "message_id": {
+            "type": "string",
+            "description": "One message, by the message_id that `mail_index` or an email gives for it."
           },
           "from": {
             "type": "string",

@@ -5,7 +5,13 @@ sends mail over SMTP, signed in with an app password. Sending always waits
 for the person's approval on their phone.
 
 A box brings in only the newest mail at first, and what arrives after.
-For anything else, `search` asks the mail server itself: words in a
+It also keeps a list of the past year's mail as `mail_index` items: for
+each message who it is from and to, its subject, its day and its first
+lines, read from the head of the message and a few hundred bytes each. The
+list grows a few hundred messages a round until it reaches back the days
+set, and then follows what arrives.
+
+For the whole of a message, or anything else, `search` asks the mail server itself: words in a
 message, who it is from, days to look between. It looks in all mail where
 the server has such a folder, so archived mail is found too. The newest
 matches come back a page at a time and are kept on the box as `found_email` items, the latest few hundred

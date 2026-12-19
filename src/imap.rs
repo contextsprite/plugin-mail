@@ -19,11 +19,12 @@ pub struct Fetched {
     pub raw: Vec<u8>,
 }
 
-/// One line from the server and the literal (`{n}` bytes) it carried, if
-/// any. A line with several literals keeps only the first.
+/// One line from the server and the literals (`{n}` bytes) it carried, if
+/// any: the one that came as `BODY[TEXT]`, and the first of the others.
 struct Reply {
     line: String,
     literal: Vec<u8>,
+    text: Vec<u8>,
 }
 
 /// A quoted IMAP string.
@@ -39,20 +40,24 @@ fn word_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
 async fn reply(lines: &mut Lines) -> Result<Reply, String> {
     let mut line = lines.line().await?;
     let mut literal = Vec::new();
+    let mut text = Vec::new();
     // `... {123}` at the end of a line: 123 raw bytes follow, then more line.
     while let Some(n) = line
         .strip_suffix('}')
         .and_then(|l| l.rsplit_once('{'))
         .and_then(|(_, n)| n.parse::<usize>().ok())
     {
+        let of_text = line.rsplit_once('{').is_some_and(|(before, _)| before.trim_end().ends_with("BODY[TEXT]<0>"));
         let data = lines.bytes(n).await?;
-        if literal.is_empty() {
+        if of_text {
+            text = data;
+        } else if literal.is_empty() {
             literal = data;
         }
         line.push(' ');
         line.push_str(&lines.line().await?);
     }
-    Ok(Reply { line, literal })
+    Ok(Reply { line, literal, text })
 }
 
 impl Session {
@@ -191,6 +196,40 @@ impl Session {
                 seen,
                 raw: reply.literal,
             });
+        }
+        out.sort_by_key(|m| m.uid);
+        Ok(out)
+    }
+
+    /// The head of each of these messages: the header lines that say who,
+    /// what and when and how the text is written, then the first `text`
+    /// bytes of what follows them. Together they read as the start of the
+    /// message, at a fraction of its size.
+    pub async fn heads(&mut self, uids: &[u64], text: usize) -> Result<Vec<Fetched>, String> {
+        let set = uids.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let lines = "FROM TO CC SUBJECT DATE MESSAGE-ID MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING";
+        let replies = self
+            .command(&format!(
+                "UID FETCH {set} (UID RFC822.SIZE FLAGS BODY.PEEK[HEADER.FIELDS ({lines})] BODY.PEEK[TEXT]<0.{text}>)"
+            ))
+            .await?;
+        let mut out = Vec::new();
+        for reply in replies {
+            if !reply.line.contains(" FETCH (") {
+                continue;
+            }
+            let Some(uid) = word_after(&reply.line, "UID ").and_then(|w| w.parse().ok()) else {
+                continue;
+            };
+            let size = word_after(&reply.line, "RFC822.SIZE ").and_then(|w| w.parse().ok()).unwrap_or(0);
+            let seen = reply.line.contains("\\Seen");
+            // The header lines end with the empty line that the text follows.
+            let mut raw = reply.literal;
+            if !raw.ends_with(b"\r\n\r\n") {
+                raw.extend_from_slice(if raw.ends_with(b"\r\n") { b"\r\n" } else { b"\r\n\r\n" });
+            }
+            raw.extend_from_slice(&reply.text);
+            out.push(Fetched { uid, size, seen, raw });
         }
         out.sort_by_key(|m| m.uid);
         Ok(out)
