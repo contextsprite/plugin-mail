@@ -1,7 +1,7 @@
 {
   "id": "mail",
   "name": "Mail",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It can also look on the mail server for older or archived mail and keep what it finds.",
   "writes": [
     "email",
@@ -98,7 +98,7 @@
     },
     {
       "name": "search",
-      "about": "Look on the mail server itself for messages, also ones the box never brought in: older than its first look, or archived. Use it when what the person asks about is not among the mail on the box. Give words that are in the message, who it is from or to, words of its subject, and days to look between; all that are given must hold. The newest matches come back, and each is kept on the box as a `found_email` with its whole text. The same search within a day is answered from memory.",
+      "about": "Look on the mail server itself for messages, also ones the box never brought in: older than its first look, or archived. Use it when what the person asks about is not among the mail on the box. Give words that are in the message, who it is from or to, words of its subject, and days to look between; all that are given must hold. The newest matches come back, a page at a time (the answer says how many older ones are left and what `skip` to ask the next page with), and each is kept on the box as a `found_email` with its whole text. The same search within a day is answered from memory.",
       "approval": "never",
       "input": {
         "type": "object",
@@ -130,6 +130,10 @@
           "limit": {
             "type": "integer",
             "description": "How many to bring in: 20 unless given, at most 50."
+          },
+          "skip": {
+            "type": "integer",
+            "description": "How many of the newest matches to pass over: `next_skip` from the page before, for the page after it."
           },
           "inbox_only": {
             "type": "boolean",

@@ -128,6 +128,8 @@ struct Search {
     since: String,
     before: String,
     limit: Option<u64>,
+    /// How many of the newest matches to pass over: for the page after.
+    skip: u64,
     inbox_only: bool,
     again: bool,
 }
@@ -199,7 +201,8 @@ async fn search(input: String) -> Result<String, String> {
     let search: Search = serde_json::from_str(&input).map_err(|e| format!("that is not something to look for: {e}"))?;
     let keys = search_keys(&search)?;
     let limit = search.limit.unwrap_or(FOUND).clamp(1, FOUND_MOST) as usize;
-    let name = search_name(&format!("{keys}|{limit}|{}", search.inbox_only));
+    let skip = search.skip as usize;
+    let name = search_name(&format!("{keys}|{limit}|{skip}|{}", search.inbox_only));
     if !search.again {
         let kept = state::get(&name).and_then(|k| serde_json::from_str::<serde_json::Value>(&k).ok());
         if let Some(mut kept) = kept.filter(|k| k["asked_at"].as_u64().is_some_and(|at| at + REMEMBER_SECS > now())) {
@@ -224,8 +227,8 @@ async fn search(input: String) -> Result<String, String> {
     };
     let validity = session.select(&folder).await?;
     let uids = session.search(&keys).await?;
-    // The newest of them.
-    let newest: Vec<u64> = uids.iter().rev().take(limit).rev().copied().collect();
+    // The newest of them, after the ones an earlier page showed.
+    let newest: Vec<u64> = uids.iter().rev().skip(skip).take(limit).rev().copied().collect();
     let mut found = Vec::new();
     let mut ids = Vec::new();
     for chunk in newest.chunks(10) {
@@ -262,18 +265,25 @@ async fn search(input: String) -> Result<String, String> {
     state::set("found_ids", &json!(all).to_string());
     items::keep("found_email".into(), all).await?;
 
-    let answer = json!({
+    // Older ones are left: the next page starts after these.
+    let left = uids.len().saturating_sub(skip + found.len());
+    let mut answer = json!({
         "folder": folder,
         "matches": uids.len(),
         "shown": found.len(),
+        "skipped": skip,
         "messages": found,
         "asked_at": now(),
-        "note": if uids.len() > found.len() {
-            "These are the newest. Narrow it with from, subject, since or before to see others. Each is kept on the box as a `found_email`, with its whole text: ask `query` or `search` for it there."
+        "note": if left > 0 {
+            "Newest first; older ones are left. For the next page ask the same again with `skip` set to `next_skip`, or narrow it with from, subject, since or before. Each is kept on the box as a `found_email`, with its whole text: ask `query` or `search` for it there."
         } else {
             "Each is kept on the box as a `found_email`, with its whole text: ask `query` or `search` for it there."
         },
     });
+    if left > 0 {
+        answer["older_left"] = json!(left);
+        answer["next_skip"] = json!(skip + found.len());
+    }
     // Remembered for a day; the oldest of the remembered searches makes room.
     let mut names: Vec<String> = state::get("searches").and_then(|k| serde_json::from_str(&k).ok()).unwrap_or_default();
     names.retain(|n| *n != name);

@@ -8,7 +8,7 @@ A box brings in only the newest mail at first, and what arrives after.
 For anything else, `search` asks the mail server itself: words in a
 message, who it is from, days to look between. It looks in all mail where
 the server has such a folder, so archived mail is found too. The newest
-matches are kept on the box as `found_email` items, the latest few hundred
+matches come back a page at a time and are kept on the box as `found_email` items, the latest few hundred
 over all searches, and the same search within a day is answered from
 memory without asking the server again.
 
