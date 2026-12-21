@@ -448,14 +448,10 @@ async fn attachments(input: String) -> Result<String, String> {
         return Err("say which message, by its `message_id`".into());
     }
     let name = search_name(&format!("attached|{id}")).replace("search:", "attached:");
-    if !asked.again {
-        if let Some(mut kept) = state::get(&name)
-            .filter(|k| !k.is_empty())
-            .and_then(|k| serde_json::from_str::<serde_json::Value>(&k).ok())
-        {
-            kept["remembered"] = json!(true);
-            return Ok(kept.to_string());
-        }
+    let remembered = state::get(&name).filter(|k| !k.is_empty() && !asked.again);
+    if let Some(mut kept) = remembered.and_then(|k| serde_json::from_str::<serde_json::Value>(&k).ok()) {
+        kept["remembered"] = json!(true);
+        return Ok(kept.to_string());
     }
 
     let (host, user, password) = (need("imap_host")?, need("user")?, need("password")?);
