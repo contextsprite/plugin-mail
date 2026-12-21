@@ -9,7 +9,12 @@ pub struct Session {
     lines: Lines,
     tx: StreamWriter<u8>,
     tag: u32,
+    /// The most bytes one counted stretch of an answer may be.
+    most: usize,
 }
+
+/// The most one counted stretch may be, unless a whole message is asked for.
+const MOST: usize = 8 * 1024 * 1024;
 
 /// One message as the server gave it: where it is, and its first bytes.
 pub struct Fetched {
@@ -37,7 +42,7 @@ fn word_after<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     Some(rest.split([' ', ')']).next().unwrap_or(""))
 }
 
-async fn reply(lines: &mut Lines) -> Result<Reply, String> {
+async fn reply(lines: &mut Lines, most: usize) -> Result<Reply, String> {
     let mut line = lines.line().await?;
     let mut literal = Vec::new();
     let mut text = Vec::new();
@@ -48,6 +53,10 @@ async fn reply(lines: &mut Lines) -> Result<Reply, String> {
         .and_then(|(_, n)| n.parse::<usize>().ok())
     {
         let of_text = line.rsplit_once('{').is_some_and(|(before, _)| before.trim_end().ends_with("BODY[TEXT]<0>"));
+        // A mailbox is not allowed to fill the connector's memory.
+        if n > most {
+            return Err("the mail server sent more than this connector takes at once".into());
+        }
         let data = lines.bytes(n).await?;
         if of_text {
             text = data;
@@ -66,6 +75,7 @@ impl Session {
             lines: Lines::new(rx),
             tx,
             tag: 0,
+            most: MOST,
         }
     }
 
@@ -80,7 +90,7 @@ impl Session {
         self.send(&format!("{tag} {text}")).await?;
         let mut replies = Vec::new();
         loop {
-            let reply = reply(&mut self.lines).await?;
+            let reply = reply(&mut self.lines, self.most).await?;
             if let Some(rest) = reply.line.strip_prefix(&format!("{tag} ")) {
                 if rest.starts_with("OK") {
                     return Ok(replies);
@@ -94,7 +104,7 @@ impl Session {
     }
 
     pub async fn greeting(&mut self) -> Result<(), String> {
-        let hello = reply(&mut self.lines).await?;
+        let hello = reply(&mut self.lines, self.most).await?;
         if hello.line.starts_with("* OK") || hello.line.starts_with("* PREAUTH") {
             Ok(())
         } else {
@@ -201,6 +211,36 @@ impl Session {
         Ok(out)
     }
 
+    /// The whole of one message, attachments and all, when it is no
+    /// larger than `most` bytes; its size alone when it is.
+    pub async fn whole(&mut self, uid: u64, most: usize) -> Result<Fetched, String> {
+        let replies = self.command(&format!("UID FETCH {uid} (UID RFC822.SIZE)")).await?;
+        let size: u64 = replies
+            .iter()
+            .filter(|r| r.line.contains(" FETCH ("))
+            .find_map(|r| word_after(&r.line, "RFC822.SIZE ").and_then(|w| w.parse().ok()))
+            .ok_or("the mail server does not have that message any more")?;
+        let mut whole = Fetched {
+            uid,
+            size,
+            seen: true,
+            raw: Vec::new(),
+        };
+        if size as usize > most {
+            return Ok(whole);
+        }
+        // Room for the one long answer, and a little more than its size says.
+        self.most = most + 64 * 1024;
+        let replies = self.command(&format!("UID FETCH {uid} (UID BODY.PEEK[])")).await;
+        self.most = MOST;
+        whole.raw = replies?
+            .into_iter()
+            .find(|r| r.line.contains(" FETCH ("))
+            .map(|r| r.literal)
+            .ok_or("the mail server does not have that message any more")?;
+        Ok(whole)
+    }
+
     /// The head of each of these messages: the header lines that say who,
     /// what and when and how the text is written, then the first `text`
     /// bytes of what follows them. Together they read as the start of the
@@ -244,11 +284,11 @@ impl Session {
         let mut done = false;
         loop {
             let reply = if done {
-                reply(&mut self.lines).await?
+                reply(&mut self.lines, self.most).await?
             } else {
                 // The read is never dropped half-way: when the timer wins,
                 // the same read goes on after DONE is sent.
-                match select(Box::pin(reply(&mut self.lines)), timer.as_mut()).await {
+                match select(Box::pin(reply(&mut self.lines, self.most)), timer.as_mut()).await {
                     Either::Left((reply, _)) => reply?,
                     Either::Right((_, reading)) => {
                         wire::send(&mut self.tx, b"DONE\r\n".to_vec()).await?;

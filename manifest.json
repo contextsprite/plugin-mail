@@ -1,18 +1,19 @@
 {
   "id": "mail",
   "name": "Mail",
-  "version": "0.3.0",
-  "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It keeps a list of the past year's mail (who, what, when, the first lines) and can look on the mail server for the whole of any message.",
+  "version": "0.4.0",
+  "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It keeps a list of the past year's mail (who, what, when, the first lines), can look on the mail server for the whole of any message, and can bring what is attached to a message onto the box to be read there.",
   "writes": [
     "email",
     "found_email",
-    "mail_index"
+    "mail_index",
+    "file"
   ],
   "hosts": [
     "{imap_host}:{imap_port}",
     "{smtp_host}:{smtp_port}"
   ],
-  "memory_mb": 48,
+  "memory_mb": 64,
   "settings": [
     {
       "name": "user",
@@ -153,6 +154,27 @@
           "again": {
             "type": "boolean",
             "description": "Ask the server even if this search was answered within the last day."
+          }
+        }
+      }
+    },
+    {
+      "name": "attachments",
+      "about": "Bring what is attached to one message onto the box, to read it. Use it when an email's `attachments` is above 0 and what the person asks is likely in a file: an invoice, a ticket, a statement, a letter. The whole message is fetched from the mail server and each attached file is kept on the box, where its text is taken out; the answer gives each file's id, name, kind and what the box made of it. Read a file's text with `file_read` and its id. PDFs, text, CSV and calendar files can be read; a scan or a photo has no text to read. A file of more than 8 MB, a message of more than 25 MB, and small pictures shown in the text of a message are left out. Asking again for the same message gives the same files.",
+      "approval": "never",
+      "input": {
+        "type": "object",
+        "required": [
+          "message_id"
+        ],
+        "properties": {
+          "message_id": {
+            "type": "string",
+            "description": "The message, by the `message_id` an email or `mail_index` gives for it."
+          },
+          "again": {
+            "type": "boolean",
+            "description": "Fetch from the mail server even if this message's files were brought in before."
           }
         }
       }

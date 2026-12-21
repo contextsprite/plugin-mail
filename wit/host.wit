@@ -54,6 +54,24 @@ interface items {
     keep: async func(kind: string, ids: list<string>) -> result<_, string>;
 }
 
+/// Files a connector hands to the box, such as what is attached to a
+/// message. The box reads each one itself, as it reads a file the person
+/// hands over: the text is taken out of it there, and that text is what is
+/// read later, never the file through the connector again.
+interface files {
+    /// What the box made of a file.
+    record kept {
+        /// The file's id on the box, to read it by.
+        id: string,
+        /// What it is, in a word: PDF, CSV, text, photo, or its name's ending.
+        kind: string,
+        /// What the box made of it, in a sentence.
+        about: string,
+    }
+    /// Hand over one file. Only for a connector whose manifest writes `file`.
+    put: async func(name: string, body: list<u8>) -> result<kept, string>;
+}
+
 /// The connector's own secrets, such as an app password, and its settings.
 interface secrets {
     get: func(name: string) -> option<string>;
@@ -75,6 +93,7 @@ world connector {
     import connection;
     import http;
     import items;
+    import files;
     import secrets;
     import state;
     import log;

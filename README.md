@@ -18,6 +18,13 @@ matches come back a page at a time and are kept on the box as `found_email` item
 over all searches, and the same search within a day is answered from
 memory without asking the server again.
 
+What is attached to a message stays on the mail server until it is asked
+for. `attachments` takes a message's `message_id`, fetches the whole
+message (up to 25 MB) and hands each attached file (up to 8 MB, ten a
+message) to the box, which reads it as it reads a file handed over in a
+conversation and keeps it. Small pictures shown in the text of a message
+are left out. The answer is remembered, so asking again keeps nothing twice.
+
 A plugin is a WebAssembly component plus a manifest. The box runs it in a
 sandbox: it reaches only the servers its manifest names, through the box,
 and writes only the item types its manifest lists. The interface it is

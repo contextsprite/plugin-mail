@@ -55,13 +55,19 @@ impl Lines {
         }
     }
 
+    /// The next `n` bytes. They are copied out as they arrive, so that a
+    /// long stretch never sits here twice.
     pub async fn bytes(&mut self, n: usize) -> Result<Vec<u8>, String> {
-        while self.buf.len() - self.at < n {
+        let mut out = Vec::with_capacity(n);
+        loop {
+            let have = (self.buf.len() - self.at).min(n - out.len());
+            out.extend_from_slice(&self.buf[self.at..self.at + have]);
+            self.at += have;
+            if out.len() == n {
+                return Ok(out);
+            }
             self.fill().await?;
         }
-        let out = self.buf[self.at..self.at + n].to_vec();
-        self.at += n;
-        Ok(out)
     }
 }
 
