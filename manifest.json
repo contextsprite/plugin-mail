@@ -1,7 +1,7 @@
 {
   "id": "mail",
   "name": "Mail",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "about": "Brings in mail over IMAP and sends over SMTP, with an app password. It keeps a list of the past year's mail (who, what, when, the first lines), can look on the mail server for the whole of any message, and can bring what is attached to a message onto the box to be read there.",
   "writes": [
     "email",

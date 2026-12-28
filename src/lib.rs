@@ -3,6 +3,7 @@
 //! mail arrives as it lands. It sends over SMTP when the box asks it to.
 
 mod imap;
+mod links;
 mod smtp;
 mod wire;
 
@@ -165,7 +166,9 @@ fn item(validity: &str, folder: &str, account: &str, mail: &imap::Fetched) -> it
     let body = message.body_text(0).unwrap_or_default();
     let (text, clipped) = clip(body.trim(), KEEP_TEXT);
     let at = message.date().map(|d| d.to_timestamp()).filter(|t| *t > 0).unwrap_or(0) as u64;
-    let json = json!({
+    // A message without a web page gives its text here, which has no links.
+    let follow = message.body_html(0).map(|page| links::follow(&page)).unwrap_or_default();
+    let mut json = json!({
         "subject": subject,
         "from": people(message.from()),
         "to": people(message.to()),
@@ -184,6 +187,10 @@ fn item(validity: &str, folder: &str, account: &str, mail: &imap::Fetched) -> it
         // True when the message was longer than what is kept here.
         "clipped": clipped || mail.size as usize > mail.raw.len(),
     });
+    // Where a parcel can be followed, which the text alone would lose.
+    if !follow.is_empty() {
+        json["follow_links"] = json!(follow);
+    }
     let search = format!("{}\n{}\n{}", names(message.from()), names(message.to()), text);
     items::Item {
         id,

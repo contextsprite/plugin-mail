@@ -280,7 +280,7 @@ impl Session {
         self.tag += 1;
         let tag = format!("s{}", self.tag);
         self.send(&format!("{tag} IDLE")).await?;
-        let mut timer = Box::pin(wasip3::clocks::monotonic_clock::wait_for(secs * 1_000_000_000));
+        let mut timer = std::pin::pin!(wasip3::clocks::monotonic_clock::wait_for(secs * 1_000_000_000));
         let mut done = false;
         loop {
             let reply = if done {
